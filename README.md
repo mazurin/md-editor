@@ -71,13 +71,13 @@
 
 ## Блок кода
 
-```javascript
+~~~javascript
 function greet(name) {
   return `Привет, ${name}!`;
 }
 
 console.log(greet("мир"));
-```
+~~~
 
 ## Ссылка и изображение
 
