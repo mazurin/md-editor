@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="UTF-8">
@@ -350,6 +350,13 @@
     border: 1px solid var(--border-color);
     margin-bottom: 16px;
   }
+  
+  #btn-save.is-dirty {
+      border-color: #f59e0b;
+      color: #d97706;
+      font-weight: 600;
+  }
+
 
   .markdown-body pre code { background-color: transparent; padding: 0; font-size: 100%; }
   .markdown-body blockquote { margin: 0 0 16px; padding: 0 1em; color: var(--quote-color); border-left: 0.25em solid var(--border-color); }
@@ -378,6 +385,7 @@
   <div class="controls">
     <button id="btn-toc" title="Показать/скрыть оглавление">📑 Оглавление</button>
     <label class="file-label" for="file-input" title="Открыть .md файл">📂 Открыть</label>
+    <button id="btn-save" title="Сохранить в файл (Ctrl+S)">💾 Сохранить</button>
     <input type="file" id="file-input" accept=".md,.markdown,.txt">
     <button id="btn-clear" title="Очистить редактор">🗑️ Очистить</button>
     <span id="file-name">Черновик</span>
@@ -1066,6 +1074,151 @@ Esc</pre></td>
 
     return { html, headings: state.headings };
   }
+
+(() => {
+    const editorEl = document.querySelector('textarea');
+    const btnSave = document.getElementById('btn-save');
+    // Находим кнопку "📂 Открыть" и индикатор "Черновик" по тексту
+    const btnOpen = Array.from(document.querySelectorAll('button, label'))
+        .find(el => el.textContent.includes('Открыть'));
+    const statusBadge = Array.from(document.querySelectorAll('span, div'))
+        .find(el => el.children.length === 0 && el.textContent.trim() === 'Черновик');
+
+    let currentFileHandle = null;
+    let currentFileName = 'document.md';
+    let isDirty = false;
+
+    function updateSaveUI(dirty) {
+        isDirty = dirty;
+        if (btnSave) {
+            btnSave.classList.toggle('is-dirty', dirty);
+            btnSave.textContent = dirty ? '💾 Сохранить *' : '💾 Сохранить';
+        }
+        if (statusBadge) {
+            if (currentFileHandle || currentFileName !== 'document.md') {
+                statusBadge.textContent = dirty ? `${currentFileName} • не сохранено` : `${currentFileName} • сохранено`;
+            } else {
+                statusBadge.textContent = dirty ? 'Черновик *' : 'Черновик';
+            }
+        }
+    }
+
+    if (editorEl) {
+        editorEl.addEventListener('input', () => updateSaveUI(true));
+    }
+
+    // 1. Прямое открытие локального файла через File System Access API (Chrome / Edge / Opera)
+    if (btnOpen && 'showOpenFilePicker' in window) {
+        btnOpen.addEventListener('click', async (e) => {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            try {
+                const [handle] = await window.showOpenFilePicker({
+                    types: [{
+                        description: 'Markdown файлы',
+                        accept: { 'text/markdown': ['.md', '.markdown', '.txt'] }
+                    }]
+                });
+                const file = await handle.getFile();
+                const text = await file.text();
+
+                currentFileHandle = handle;
+                currentFileName = file.name;
+
+                editorEl.value = text;
+                editorEl.dispatchEvent(new Event('input', { bubbles: true }));
+                updateSaveUI(false);
+            } catch (err) {
+                if (err.name !== 'AbortError') console.error('Ошибка открытия файла:', err);
+            }
+        }, true);
+    }
+
+    // 2. Поддержка Drag & Drop и стандартного <input type="file">
+    document.addEventListener('change', (e) => {
+        if (e.target && e.target.type === 'file' && e.target.files[0]) {
+            currentFileHandle = null;
+            currentFileName = e.target.files[0].name;
+            updateSaveUI(false);
+        }
+    }, true);
+
+    window.addEventListener('drop', async (e) => {
+        const item = e.dataTransfer?.items?.[0];
+        if (item && 'getAsFileSystemHandle' in item) {
+            const handle = await item.getAsFileSystemHandle();
+            if (handle && handle.kind === 'file') {
+                currentFileHandle = handle;
+                currentFileName = handle.name;
+                updateSaveUI(false);
+                return;
+            }
+        }
+        const file = e.dataTransfer?.files?.[0];
+        if (file) {
+            currentFileHandle = null;
+            currentFileName = file.name;
+            updateSaveUI(false);
+        }
+    }, true);
+
+    // 3. Сохранение (перезапись открытого файла или скачивание)
+    async function saveMarkdownFile(saveAs = false) {
+        const content = editorEl ? editorEl.value : '';
+        try {
+            // Прямая запись в уже открытый файл
+            if (!saveAs && currentFileHandle && 'createWritable' in currentFileHandle) {
+                const writable = await currentFileHandle.createWritable();
+                await writable.write(content);
+                await writable.close();
+                updateSaveUI(false);
+                return;
+            }
+
+            // Диалог «Сохранить как» (Chrome / Edge / Opera)
+            if ('showSaveFilePicker' in window) {
+                const handle = await window.showSaveFilePicker({
+                    suggestedName: currentFileName,
+                    types: [{
+                        description: 'Markdown файл',
+                        accept: { 'text/markdown': ['.md'] }
+                    }]
+                });
+                const writable = await handle.createWritable();
+                await writable.write(content);
+                await writable.close();
+
+                currentFileHandle = handle;
+                currentFileName = handle.name;
+                updateSaveUI(false);
+                return;
+            }
+
+            // Запасное скачивание для Firefox / Safari
+            const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = currentFileName;
+            a.click();
+            URL.revokeObjectURL(url);
+            updateSaveUI(false);
+        } catch (err) {
+            if (err.name !== 'AbortError') console.error('Ошибка сохранения:', err);
+        }
+    }
+
+    if (btnSave) {
+        btnSave.addEventListener('click', () => saveMarkdownFile(false));
+    }
+
+    document.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.code === 'KeyS') {
+            e.preventDefault();
+            saveMarkdownFile(e.shiftKey); // Ctrl+Shift+S — «Сохранить как...»
+        }
+    });
+})();
 </script>
 </body>
 </html>
